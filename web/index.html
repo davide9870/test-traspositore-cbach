@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Trasposizione in midicent</title>
+<meta name="claude:search" content="Test di cbach dentro un'applicazione: un roll di partenza, un campo per la trasposizione in midicent e un secondo roll che mostra il risultato in tempo reale. Notazione musicale microtonale in stile bach.roll.">
+<style>
+  body { margin: 0; padding: 16px; font: 14px/1.45 Arial, Helvetica, sans-serif; background: #dcdcdc; color: #1a1a1a; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 14px; margin: 14px 0 6px; }
+  .comando { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; position: sticky; top: 0; z-index: 5; background: #dcdcdc; padding: 6px 0; }
+  .comando input { width: 8em; font: inherit; padding: 4px 6px; }
+  .comando button { font: inherit; padding: 4px 8px; }
+  #status { color: #555; }
+  h2 button { font: inherit; padding: 2px 10px; margin-left: 8px; }
+  #piano:empty { display: none; }
+  #piano { color: #555; }
+  /* L'inspector di cbach come finestra flottante: si trascina dalla barra, si ridimensiona dall'angolo. */
+  #ispettore.fianco { position: fixed; top: 70px; left: calc(100vw - 400px); z-index: 20; width: 370px; height: min(560px, calc(100vh - 90px)); min-width: 260px; min-height: 220px; max-width: 100vw; max-height: 100vh;
+    box-sizing: border-box; padding: 0 8px 10px; background: #ececec; border: 1px solid #888; border-radius: 10px; box-shadow: 0 12px 34px rgba(0,0,0,.35); resize: both; overflow: hidden; }
+  #maniglia { flex: none; margin: 0 -8px; padding: 6px 10px; background: #d2d2d2; border-bottom: 1px solid #aaa; cursor: move; user-select: none; touch-action: none; font-weight: bold; font-size: 12px; text-align: center; }
+  small { color: #555; display: block; margin-top: 12px; }
+</style>
+<h1>Trasposizione in midicent</h1>
+<div class="comando">
+  <label for="passo">Trasposizione (midicent)</label>
+  <input id="passo" type="number" step="50" value="200" inputmode="decimal">
+  <button type="button" data-v="-1200">−ottava</button>
+  <button type="button" data-v="1200">+ottava</button>
+  <button type="button" data-v="0">azzera</button>
+  <button type="button" id="apri-ispettore" title="Cmd I">Inspector</button>
+  <span id="status" role="status">Carico i file della pagina…</span>
+</div>
+<div id="piano" role="status"></div>
+<h2>1 · Materiale di partenza (modificabile) <button type="button" data-suona="partenza">▶ Ascolta</button> <button type="button" data-ferma="partenza">■</button></h2>
+<section id="uno"></section>
+<h2>2 · Risultato trasposto <button type="button" data-suona="trasposto">▶ Ascolta</button> <button type="button" data-ferma="trasposto">■</button></h2>
+<section id="due"></section>
+<small>Nel roll 1: trascina le note per spostarle, Cmd/Ctrl + clic per aggiungerne, Canc per eliminarle. Il roll 2 si rigenera da solo: le modifiche fatte lì vengono sovrascritte. 100 midicent = un semitono.</small>
+<aside id="ispettore" class="fianco" aria-label="Inspector"></aside>
+<script type="module">
+  import { creaCbach } from './cbach.js';
+  import { leggiBrano, unisci, proteggi } from './condividi.js';
+  const stato = document.getElementById('status'), campo = document.getElementById('passo');
+  try {
+    stato.textContent = 'Avvio il motore di bach…';
+    const finestra = document.getElementById('ispettore');
+    const cbach = await creaCbach({ fianco: finestra });
+    const uno = cbach.crea('roll', document.getElementById('uno'), 'partenza');
+    const due = cbach.crea('roll', document.getElementById('due'), 'trasposto');
+    cbach.invia('partenza', 'tonedivision 8');
+    cbach.invia('trasposto', 'tonedivision 8');
+    const vuoto = leggiBrano(cbach.motore, uno.oggetto).corpo;
+    // L'archivio si aspetta al massimo 4 secondi: se non risponde, l'app parte lo stesso.
+    stato.textContent = 'Cerco il brano salvato…';
+    const risposto = await Promise.race([uno.condivisione.then(() => true), new Promise((r) => setTimeout(r, 4000, false))]);
+    // L'esempio entra solo se non c'è già un brano salvato.
+    if (leggiBrano(cbach.motore, uno.oggetto).corpo === vuoto)
+      cbach.invia('partenza', 'roll [ [0. [6000. 600. 100]] [700. [6400. 600. 90]] [1400. [6700. 600. 90]] [2100. [6000. 900. 80] [7150. 900. 80]] ]');
+    try { const v = localStorage.getItem('passo'); if (v !== null) campo.value = v; } catch {}
+
+    let fatto = '', attesa = 0, passo = Number(campo.value) || 0;
+    function aggiorna() {
+      attesa = 0;
+      try {
+        const brano = leggiBrano(cbach.motore, uno.oggetto), chiave = `${passo}|${brano.intestazione}|${brano.corpo}`;
+        if (chiave === fatto) return;
+        cbach.invia('trasposto', proteggi(unisci(brano)));
+        if (passo) for (const m of ['sel note if 1', `cents = cents + ${passo}`, 'unsel all']) cbach.invia('trasposto', m);
+        fatto = chiave;
+        stato.textContent = `Aggiornato: ${passo > 0 ? '+' : ''}${passo} midicent${risposto ? '' : ' (archivio non disponibile: il brano potrebbe non essere salvato)'}`;
+      } catch (e) { stato.textContent = `Errore: ${e.message}`; console.error(e); }
+    }
+    const programma = () => { attesa ||= requestAnimationFrame(aggiorna); };
+    cbach.motore.su('cambio', (o) => { if (o === uno.oggetto) programma(); });
+    const leggiCampo = () => {
+      if (campo.value === '' || !Number.isFinite(Number(campo.value))) return;
+      passo = Number(campo.value);
+      try { localStorage.setItem('passo', campo.value); } catch {}
+      programma();
+    };
+    campo.addEventListener('input', leggiCampo);
+    for (const b of document.querySelectorAll('button[data-v]')) b.addEventListener('click', () => {
+      campo.value = b.dataset.v === '0' ? 0 : passo + Number(b.dataset.v); leggiCampo();
+    });
+    aggiorna();
+
+    // Barra del titolo: trascinandola si sposta la finestra, che ricorda la posizione.
+    const maniglia = document.createElement('div');
+    maniglia.id = 'maniglia'; maniglia.textContent = 'Inspector'; finestra.prepend(maniglia);
+    const sposta = (x, y) => {
+      finestra.style.left = `${Math.max(0, Math.min(x, innerWidth - 80))}px`;
+      finestra.style.top = `${Math.max(0, Math.min(y, innerHeight - 40))}px`;
+    };
+    try { const q = JSON.parse(localStorage.getItem('finestra')); if (q) sposta(q[0], q[1]); } catch {}
+    maniglia.addEventListener('pointerdown', (e) => {
+      const r = finestra.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+      maniglia.setPointerCapture(e.pointerId);
+      const muovi = (m) => sposta(m.clientX - dx, m.clientY - dy);
+      maniglia.addEventListener('pointermove', muovi);
+      maniglia.addEventListener('lostpointercapture', () => {
+        maniglia.removeEventListener('pointermove', muovi);
+        const q = finestra.getBoundingClientRect();
+        try { localStorage.setItem('finestra', JSON.stringify([q.left, q.top])); } catch {}
+      }, { once: true });
+    });
+    document.getElementById('apri-ispettore').addEventListener('click', () => {
+      if (cbach.fianco.commuta('inspector')) cbach.pannelli[cbach.fianco.attivo]?.apri('selection');
+    });
+
+    const modulo = (nome) => cbach.moduli.get(nome).oggetto;
+    for (const b of document.querySelectorAll('[data-suona]')) b.addEventListener('click', () => cbach.ascolto.suona(modulo(b.dataset.suona)));
+    for (const b of document.querySelectorAll('[data-ferma]')) b.addEventListener('click', () => cbach.ascolto.ferma(modulo(b.dataset.ferma)));
+
+    // Scelto «Piano», i campioni si caricano subito e la pagina dice com'è andata.
+    const piano = document.getElementById('piano'), suoni = cbach.ascolto.suoni;
+    let motivo = '';
+    const avvisa = suoni.avvisa;
+    suoni.avvisa = (t) => { if (/piano/i.test(t)) motivo = t; avvisa(t); };
+    document.addEventListener('change', async (e) => {
+      if (e.target.value !== 'piano') return;
+      piano.textContent = 'Pianoforte: carico i campioni…';
+      const lento = setTimeout(() => { piano.textContent = 'Pianoforte: dopo 20 secondi i campioni non sono ancora arrivati.'; }, 20000);
+      try {
+        await suoni.prepara('piano');
+        piano.textContent = suoni.campioni ? `Pianoforte pronto: ${suoni.campioni.length} campioni caricati.` : `Pianoforte non caricato: ${motivo}`;
+      } catch (err) { piano.textContent = `Pianoforte non caricato: ${err.message}`; }
+      clearTimeout(lento);
+    });
+    Object.assign(window, { cbach, leggiBrano });
+  } catch (e) { stato.textContent = `Non si avvia: ${e.message}`; throw e; }
+</script>
+</html>

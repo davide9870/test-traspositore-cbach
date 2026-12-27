@@ -1,0 +1,19 @@
+name: App Mac
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  compila:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./mac/build.sh
+      - name: Prerelease con l'app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "test-${{ github.run_number }}" dist/Traspositore-cbach-mac.zip \
+            --prerelease --title "Test ${{ github.run_number }}" --notes "App di prova per macOS (13 o successivo), non notarizzata."
